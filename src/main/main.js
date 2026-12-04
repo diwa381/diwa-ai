@@ -51,8 +51,8 @@ function setupIpc() {
     handle('session:answer-now', () => engine.answerNow());
     handle('session:text', text => engine.sendText(text));
     handle('session:screen', (jpegBase64, prompt) => engine.analyzeScreen(jpegBase64, prompt));
-    ipcMain.on('session:audio', (event, base64) => {
-        if (trusted(event)) engine.sendAudio(base64);
+    ipcMain.on('session:audio', (event, base64, who) => {
+        if (trusted(event)) engine.sendAudio(base64, who === 'me' ? 'me' : 'them');
     });
 
     // history

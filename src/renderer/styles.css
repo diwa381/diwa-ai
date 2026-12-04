@@ -358,7 +358,16 @@ label .tag {
     background: rgba(61, 220, 151, 0.2);
     color: #8ef0c3;
 }
-.heard #transcript {
+.heard.you {
+    font-size: 12px;
+    max-height: 3em;
+}
+#youTag.hearing {
+    background: rgba(124, 140, 255, 0.25);
+    color: #c3caff;
+}
+.heard #transcript,
+.heard #youTranscript {
     display: -webkit-box;
     -webkit-line-clamp: 3;
     -webkit-box-orient: vertical;

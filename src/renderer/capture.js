@@ -1,4 +1,5 @@
-// Diwa capture: system audio (loopback) + mic mixed into one 16 kHz PCM stream, and on-demand screenshots.
+// Diwa capture: the other person (system audio) and you (mic) as two separate 16 kHz PCM streams,
+// so Diwa always knows who is speaking. Plus on-demand screenshots.
 (function () {
     const SAMPLE_RATE = 16000;
     const CHUNK = SAMPLE_RATE / 10; // 100 ms per packet
@@ -6,7 +7,6 @@
     let displayStream = null;
     let micStream = null;
     let ctx = null;
-    let pending = new Float32Array(0);
     let video = null;
     let canvas = null;
 
@@ -22,16 +22,20 @@
         return btoa(bin);
     }
 
-    function onFrames(frame) {
-        const merged = new Float32Array(pending.length + frame.length);
-        merged.set(pending);
-        merged.set(frame, pending.length);
-        let offset = 0;
-        while (merged.length - offset >= CHUNK) {
-            window.diwa.session.audio(toBase64Pcm16(merged.subarray(offset, offset + CHUNK)));
-            offset += CHUNK;
-        }
-        pending = merged.slice(offset);
+    /** Collects frames for one speaker and sends them in 100 ms packets tagged with who is speaking. */
+    function packetizer(who) {
+        let pending = new Float32Array(0);
+        return frame => {
+            const merged = new Float32Array(pending.length + frame.length);
+            merged.set(pending);
+            merged.set(frame, pending.length);
+            let offset = 0;
+            while (merged.length - offset >= CHUNK) {
+                window.diwa.session.audio(toBase64Pcm16(merged.subarray(offset, offset + CHUNK)), who);
+                offset += CHUNK;
+            }
+            pending = merged.slice(offset);
+        };
     }
 
     async function ensureDisplay() {
@@ -43,27 +47,38 @@
         return displayStream;
     }
 
-    async function buildAudioGraph(sources) {
-        ctx = new AudioContext({ sampleRate: SAMPLE_RATE });
+    async function addTap(stream, who, useWorklet) {
+        const onFrames = packetizer(who);
         let tap;
-        try {
-            await ctx.audioWorklet.addModule('pcm-worklet.js');
+        if (useWorklet) {
             tap = new AudioWorkletNode(ctx, 'diwa-pcm-tap');
             tap.port.onmessage = e => onFrames(e.data);
-        } catch {
-            // Fallback for environments without AudioWorklet.
-            tap = ctx.createScriptProcessor(4096, 1, 1);
+        } else {
+            tap = ctx.createScriptProcessor(4096, 1, 1); // fallback without AudioWorklet
             tap.onaudioprocess = e => onFrames(new Float32Array(e.inputBuffer.getChannelData(0)));
         }
-        const mix = ctx.createGain();
-        for (const stream of sources) ctx.createMediaStreamSource(stream).connect(mix);
         const mute = ctx.createGain();
         mute.gain.value = 0; // keep the graph pulling without playing audio back
-        mix.connect(tap);
+        ctx.createMediaStreamSource(stream).connect(tap);
         tap.connect(mute);
         mute.connect(ctx.destination);
     }
 
+    async function buildAudioGraph(sources) {
+        ctx = new AudioContext({ sampleRate: SAMPLE_RATE });
+        let useWorklet = true;
+        try {
+            await ctx.audioWorklet.addModule('pcm-worklet.js');
+        } catch {
+            useWorklet = false;
+        }
+        for (const { stream, who } of sources) await addTap(stream, who, useWorklet);
+    }
+
+    /**
+     * audioMode: 'system' = listen to the other person only; 'both' = them (system) + you (mic), kept apart;
+     * 'mic' = in-person: the mic hears the other person.
+     */
     async function start(audioMode) {
         stop();
         const sources = [];
@@ -73,20 +88,22 @@
             const ds = await ensureDisplay();
             if (audioMode !== 'mic') {
                 const tracks = ds.getAudioTracks();
-                if (tracks.length) sources.push(new MediaStream(tracks));
+                if (tracks.length) sources.push({ stream: new MediaStream(tracks), who: 'them' });
                 else warnings.push('System audio is unavailable on this platform; using microphone.');
             }
         } catch (e) {
             warnings.push(`Screen capture unavailable: ${e.message}`);
         }
 
-        if (audioMode !== 'system' || sources.length === 0) {
+        const haveThem = sources.length > 0;
+        if (audioMode !== 'system' || !haveThem) {
             try {
                 micStream = await navigator.mediaDevices.getUserMedia({
                     audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
                     video: false,
                 });
-                sources.push(micStream);
+                // With system audio present the mic is you; otherwise the mic is how Diwa hears the other person.
+                sources.push({ stream: micStream, who: haveThem ? 'me' : 'them' });
             } catch (e) {
                 warnings.push(`Microphone unavailable: ${e.message}`);
             }
@@ -94,13 +111,12 @@
 
         if (!sources.length) throw new Error(warnings.join(' ') || 'No audio source available');
         await buildAudioGraph(sources);
-        return { warnings };
+        return { warnings, speakers: sources.map(s => s.who) };
     }
 
     function stop() {
         if (ctx) ctx.close().catch(() => {});
         ctx = null;
-        pending = new Float32Array(0);
         if (micStream) micStream.getTracks().forEach(t => t.stop());
         micStream = null;
         if (displayStream) displayStream.getTracks().forEach(t => t.stop());

@@ -240,7 +240,8 @@
             state.index = -1;
             state.follow = true;
             $('#answer').innerHTML = '<p class="muted">Listening. Answers appear here as people talk. Press <kbd>Ctrl+Enter</kbd> to analyze your screen.</p>';
-            $('#transcript').textContent = 'Waiting for speech…';
+            $('#transcript').textContent = 'Waiting for the other person…';
+            $('#youTranscript').textContent = s.audioMode === 'both' ? 'Listening to your mic for context…' : 'Your mic is off. Choose "Both" to give Diwa your answers as context.';
             renderNav();
             show('live');
         } catch (e) {
@@ -355,10 +356,12 @@
                 setStatus(ev.state, ev.message || ev.state);
                 if (ev.state === 'error') toast(ev.message, true);
                 break;
-            case 'transcript':
-                $('#transcript').textContent = ev.text;
-                $('#transcript').classList.remove('muted');
+            case 'transcript': {
+                const el = ev.who === 'me' ? $('#youTranscript') : $('#transcript');
+                el.textContent = ev.text;
+                el.classList.remove('muted');
                 break;
+            }
             case 'answer':
                 upsertAnswer(ev);
                 break;
@@ -368,10 +371,13 @@
             case 'notice':
                 toast(ev.message);
                 break;
-            case 'speech':
-                $('#heardTag').classList.toggle('hearing', ev.active);
-                $('#heardTag').textContent = ev.active ? 'Hearing…' : 'Heard';
+            case 'speech': {
+                const tag = ev.who === 'me' ? $('#youTag') : $('#heardTag');
+                const name = ev.who === 'me' ? 'You' : 'Them';
+                tag.classList.toggle('hearing', ev.active);
+                tag.textContent = ev.active ? `${name} speaking…` : name;
                 break;
+            }
             case 'click-through':
                 $('#shell').classList.toggle('click-through', ev.enabled);
                 toast(ev.enabled ? 'Click-through on (Ctrl+M to turn off)' : 'Click-through off');

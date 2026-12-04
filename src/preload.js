@@ -22,7 +22,7 @@ contextBridge.exposeInMainWorld('diwa', {
         answerNow: () => invoke('session:answer-now'),
         text: text => invoke('session:text', text),
         screen: (jpegBase64, prompt) => invoke('session:screen', jpegBase64, prompt),
-        audio: base64 => ipcRenderer.send('session:audio', base64),
+        audio: (base64, who) => ipcRenderer.send('session:audio', base64, who === 'me' ? 'me' : 'them'),
     },
     history: {
         list: () => invoke('history:list'),

@@ -134,17 +134,18 @@ const assert = (cond, msg) => {
     ({ e, events } = engine());
     await e.start({});
     assert(e.mode === 'groq', 'groq mode active');
+    e.answerSettleMs = 60; // shorter than real (700 ms) to keep the test fast
     const chunk = amp => {
         const pcm = new Int16Array(1600);
         for (let i = 0; i < pcm.length; i++) pcm[i] = Math.round(Math.sin(i / 3) * amp * (0.7 + 0.3 * Math.sin(i / 50)));
         return Buffer.from(pcm.buffer).toString('base64');
     };
-    const speak = async (ms, gapMs = 1000) => {
-        for (let t = 0; t < 1000; t += 100) await e.sendAudio(chunk(30)); // room noise (sets the floor)
-        for (let t = 0; t < ms; t += 100) await e.sendAudio(chunk(9000)); // voice
-        for (let t = 0; t < gapMs; t += 100) await e.sendAudio(chunk(30)); // pause ends the utterance
+    const speak = async (ms, gapMs = 1000, who = 'them') => {
+        for (let t = 0; t < 1000; t += 100) await e.sendAudio(chunk(30), who); // room noise (sets the floor)
+        for (let t = 0; t < ms; t += 100) await e.sendAudio(chunk(9000), who); // voice
+        for (let t = 0; t < gapMs; t += 100) await e.sendAudio(chunk(30), who); // pause ends the utterance
         await e.sttChain;
-        await sleep(20);
+        await sleep(100); // past the answer settle delay
     };
     const sleep = ms => new Promise(r => setTimeout(r, ms));
     transcripts = ['Thank you.']; // Whisper hallucination on noise: ignored
@@ -162,6 +163,30 @@ const assert = (cond, msg) => {
     const ans = events.filter(x => x.type === 'answer' && x.done).pop();
     assert(ans && ans.text === '**Token bucket.**', 'streamed Groq answer: ' + JSON.stringify(ans));
     assert(events.some(x => x.type === 'speech' && x.active) && events.some(x => x.type === 'speech' && !x.active), 'speech indicator events');
+    // YOUR OWN SPEECH (mic) never triggers or replaces an answer, even question-like words or pauses.
+    chats.length = 0;
+    transcripts = ['So what I did was, um, I used a token bucket.'];
+    await speak(1500, 1000, 'me');
+    transcripts = ['How would that scale? Well, I would shard it by user ID.'];
+    await speak(1500, 1000, 'me'); // a pause mid-answer, then more of your answer
+    assert(chats.length === 0, 'my own speech must not trigger answers, got ' + chats.length);
+    assert(events.some(x => x.type === 'transcript' && x.who === 'me'), 'my speech shown as You');
+    assert(e.heardLog.includes('Me: So what I did was, um, I used a token bucket.'), 'my words kept as context');
+
+    // THE OTHER PERSON pauses mid-question: one answer for the full question, not two.
+    transcripts = ['Okay, and how would you handle', 'a sudden spike in traffic?'];
+    for (let t = 0; t < 1000; t += 100) await e.sendAudio(chunk(30), 'them');
+    for (let t = 0; t < 1200; t += 100) await e.sendAudio(chunk(9000), 'them');
+    for (let t = 0; t < 900; t += 100) await e.sendAudio(chunk(30), 'them'); // pause: first part ends
+    await e.sttChain; // "how would you handle" looks like a question -> answer is scheduled...
+    for (let t = 0; t < 1200; t += 100) await e.sendAudio(chunk(9000), 'them'); // ...but they keep talking
+    for (let t = 0; t < 1000; t += 100) await e.sendAudio(chunk(30), 'them');
+    await e.sttChain;
+    await sleep(150);
+    assert(chats.length === 1, 'one answer for a paused question, got ' + chats.length);
+    assert(chats[0].messages.at(-1).content === 'Okay, and how would you handle a sudden spike in traffic?', 'full question answered: ' + chats[0].messages.at(-1).content);
+    assert(/Me: So what I did was/.test(chats[0].messages[0].content), 'my earlier answer given as context');
+
     // Answer-now forces an answer for the last line even without a question.
     transcripts = ['We mostly use Postgres.'];
     await speak(1200);

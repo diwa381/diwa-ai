@@ -19,6 +19,9 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 // Groq engine memory sent with each answer request.
 const MEMORY_HEARD_LINES = 30; // recent heard lines given as conversation context
+// After the other person stops, wait this long for them to continue before answering, so a
+// mid-question pause doesn't produce a half-question answer that gets replaced moments later.
+const ANSWER_SETTLE_MS = 700;
 const MEMORY_QA_PAIRS = 20; // earlier question/answer pairs kept in the chat history
 // Groq's free tier allows ~8K tokens/minute per model, and the reply allowance counts against it.
 const PROMPT_TOKEN_BUDGET = 2500; // memory is trimmed (oldest first) to stay under this
@@ -67,9 +70,11 @@ class DiwaEngine {
         this.groqBad = new Set(); // Groq models that turned out to be retired
         this.groqBusyUntil = new Map(); // Groq model -> time its rate limit resets
         this.mode = null; // 'gemini' | 'groq' while a session runs
-        this.segmenter = null;
-        this.pendingHeard = [];
-        this.heardLog = [];
+        this.segmenters = {}; // one speech detector per speaker: them (system audio) and me (mic)
+        this.pendingHeard = []; // the other person's lines since the last answer
+        this.heardLog = []; // "Them: …" / "Me: …" conversation lines used as context
+        this.answerTimer = null;
+        this.answerSettleMs = ANSWER_SETTLE_MS;
         this.record = null; // persisted session record
         this.opts = null;
         this.systemPrompt = '';
@@ -242,7 +247,8 @@ class DiwaEngine {
     async stop() {
         this.active = false;
         this.mode = null;
-        this.segmenter = null;
+        this.segmenters = {};
+        clearTimeout(this.answerTimer);
         this.pendingHeard = [];
         this._finalizeTurn('live');
         if (this.live) {
@@ -313,14 +319,16 @@ class DiwaEngine {
     }
 
     // ---------------------------------------------------------------- input
-    async sendAudio(base64) {
+    /** who: 'them' = the other person (system audio, or the mic in person); 'me' = the user's own mic. */
+    async sendAudio(base64, who = 'them') {
         if (typeof base64 !== 'string') return;
         if (this.mode === 'groq') {
             const bytes = Buffer.from(base64, 'base64');
-            this.segmenter?.push(new Int16Array(new Uint8Array(bytes).buffer)); // copy: Int16 needs aligned memory
+            this.segmenters[who]?.push(new Int16Array(new Uint8Array(bytes).buffer)); // copy: Int16 needs aligned memory
             return;
         }
-        if (!this.live) return;
+        // Gemini Live takes one stream: send only the other person, so your own answer never triggers it.
+        if (!this.live || who === 'me') return;
         try {
             this.live.sendRealtimeInput({ audio: { data: base64, mimeType: AUDIO_MIME } });
         } catch {
@@ -332,7 +340,7 @@ class DiwaEngine {
         const q = String(text || '').trim();
         if (!q) return;
         if (this.mode === 'groq' || (!this.mode && this._settings().engine === 'groq') || this._useGroq()) {
-            if (this.mode === 'groq') this.heardLog = [...this.heardLog, q].slice(-MEMORY_HEARD_LINES);
+            if (this.mode === 'groq') this.heardLog = [...this.heardLog, `Me (typed): ${q}`].slice(-MEMORY_HEARD_LINES);
             return this._askGroq(q, newId(), 'chat');
         }
         if (this.live) {
@@ -566,20 +574,25 @@ class DiwaEngine {
         this.pendingHeard = [];
         this.heardLog = [];
         this.sttChain = Promise.resolve();
-        this.segmenter = new SpeechSegmenter({
-            onSpeech: active => this.emit({ type: 'speech', active }),
-            onSegment: pcm => {
-                // Transcribe in order, one at a time, so lines never arrive shuffled.
-                this.sttChain = this.sttChain.then(() => this._onUtterance(pcm)).catch(err => this._groqFailure(err));
-            },
-        });
+        const detector = who =>
+            new SpeechSegmenter({
+                onSpeech: active => {
+                    if (who === 'them' && active) clearTimeout(this.answerTimer); // they're still talking: hold the answer
+                    this.emit({ type: 'speech', who, active });
+                },
+                onSegment: pcm => {
+                    // Transcribe in order, one at a time, so lines never arrive shuffled.
+                    this.sttChain = this.sttChain.then(() => this._onUtterance(pcm, who)).catch(err => this._groqFailure(err));
+                },
+            });
+        this.segmenters = { them: detector('them'), me: detector('me') };
         this._status('live', `Listening… (Groq · ${chat})`);
         this._localModel()
             .then(m => m && local.warmUp(m))
             .catch(() => {});
     }
 
-    async _onUtterance(pcm) {
+    async _onUtterance(pcm, who = 'them') {
         if (this.mode !== 'groq') return;
         const wav = toWav(pcm);
         const lang = whisperLanguage(this.opts.language);
@@ -599,18 +612,34 @@ class DiwaEngine {
             }
         }
         if (this.mode !== 'groq' || groq.isNoise(text)) return;
+
+        if (who === 'me') {
+            // Your own words: context for the next answer, never a trigger. Pausing mid-answer changes nothing.
+            this.heardLog = [...this.heardLog, `Me: ${text}`].slice(-MEMORY_HEARD_LINES);
+            this.emit({ type: 'transcript', who: 'me', text });
+            return;
+        }
+
         this.pendingHeard.push(text);
-        this.heardLog = [...this.heardLog, text].slice(-MEMORY_HEARD_LINES);
+        this.heardLog = [...this.heardLog, `Them: ${text}`].slice(-MEMORY_HEARD_LINES);
         const merged = this.pendingHeard.join(' ');
-        this.emit({ type: 'transcript', text: merged });
-        // Answer questions right away; plain statements are kept as context (saves free quota).
-        if (groq.looksLikeQuestion(text) || groq.looksLikeQuestion(merged)) this.answerNow();
+        this.emit({ type: 'transcript', who: 'them', text: merged });
+        // Questions get answered once the other person has finished; statements are kept as context.
+        if (groq.looksLikeQuestion(text) || groq.looksLikeQuestion(merged)) this._scheduleAnswer();
+    }
+
+    _scheduleAnswer() {
+        clearTimeout(this.answerTimer);
+        if (this.segmenters.them?.inSpeech) return; // they already continued; decide when that part ends
+        this.answerTimer = setTimeout(() => this.answerNow(), this.answerSettleMs);
     }
 
     /** Answer whatever was heard since the last answer (or the last line), right now. */
     answerNow() {
         if (this.mode !== 'groq') return false;
-        const q = this.pendingHeard.join(' ').trim() || this.heardLog.at(-1);
+        clearTimeout(this.answerTimer);
+        const lastThem = [...this.heardLog].reverse().find(l => l.startsWith('Them: '));
+        const q = this.pendingHeard.join(' ').trim() || (lastThem ? lastThem.slice(6) : '');
         if (!q) return false;
         this.pendingHeard = [];
         this._askGroq(q, newId(), 'groq').catch(err => this._groqFailure(err));
@@ -662,7 +691,7 @@ class DiwaEngine {
                 lines.unshift(line);
             }
         }
-        const system = base + (lines.length ? `\n\nRecent conversation you heard (oldest first):\n${lines.join('\n')}` : '');
+        const system = base + (lines.length ? `\n\nRecent conversation, oldest first. "Them" is the other person; "Me" is the user you are helping (words they already said, so build on them):\n${lines.join('\n')}` : '');
         const user = imageB64
             ? [
                   { type: 'text', text: this._contextBlock() + question },

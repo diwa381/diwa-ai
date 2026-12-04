@@ -16,7 +16,7 @@ npm start
 
 ### Engines
 
-- **Groq (default, free):** voice activity detection cuts speech into utterances, Whisper transcribes each one, and a fast open model streams the answer, usually within about 1–2 s of the speaker stopping. To save free quota, Diwa answers only when it hears a question and keeps plain statements as context. Press **Answer now** (`Ctrl+Shift+Enter`) to force an answer. Screen analysis uses a Groq vision model if your key has one, otherwise Gemini.
+- **Groq (default, free):** voice activity detection cuts speech into utterances, Whisper transcribes each one, and a fast open model streams the answer, usually within about 1–2 s of the speaker stopping. The other person (system audio) and you (mic) are captured as separate streams: only their questions trigger answers, and Diwa waits ~0.7 s for them to finish so a mid-question pause still gets one answer. Your own speech is used only as context, so pausing while you answer never changes the answer on screen. Press **Answer now** (`Ctrl+Shift+Enter`) to force an answer. Screen analysis uses a Groq vision model if your key has one, otherwise Gemini.
 - **Local backup (unlimited):** when every Groq model is rate-limited, or the internet drops, answers come from a model running on this PC through [Ollama](https://ollama.com) (`qwen3:4b` by default, which fits a 4 GB GPU). Diwa switches back to Groq automatically when the limit resets. Check it in **Settings → Check local backup**. For offline speech-to-text too, put `whisper-server.exe` and a `ggml-*.bin` model in `%APPDATA%\Diwa.ai\whisper\`.
 - **Gemini Live:** streams audio to Gemini's real-time API. `auto` picks only free-tier Flash models, and paid-only models (free limit 0) are skipped automatically.
 
