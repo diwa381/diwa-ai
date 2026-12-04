@@ -1,6 +1,7 @@
 // Diwa.ai persistent storage: settings, encrypted API keys, and session history.
 // Everything lives under Electron's userData folder (e.g. %APPDATA%\Diwa.ai).
 const { app, safeStorage } = require('electron');
+const { execFile } = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
 
@@ -97,30 +98,57 @@ function readSecrets() {
     return readJson(file('secrets.json'), {});
 }
 
+// Windows: encrypt with DPAPI (bound to this Windows user) and write to disk at once.
+// Electron's safeStorage keeps its master key in "Local State", which Chromium writes lazily:
+// stopping the app with Ctrl+C right after saving lost that key, and with it every saved API key.
+function dpapi(action, base64) {
+    const script =
+        'Add-Type -AssemblyName System.Security;' +
+        '$d=[Convert]::FromBase64String([Console]::In.ReadToEnd().Trim());' +
+        `$r=[Security.Cryptography.ProtectedData]::${action}($d,$null,'CurrentUser');` +
+        '[Console]::Out.Write([Convert]::ToBase64String($r))';
+    return new Promise((resolve, reject) => {
+        // The secret travels over stdin, never on a command line other processes can read.
+        const child = execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], { windowsHide: true, timeout: 15000 }, (err, stdout) =>
+            err ? reject(err) : resolve(stdout.trim())
+        );
+        child.stdin.end(base64);
+    });
+}
+
 async function encryptEntry(v) {
+    if (process.platform === 'win32') {
+        return { enc: 'dpapi', value: await dpapi('Protect', Buffer.from(v, 'utf8').toString('base64')) };
+    }
     if (await safeStorage.isAsyncEncryptionAvailable()) {
         return { enc: true, value: (await safeStorage.encryptStringAsync(v)).toString('base64') };
     }
     return { enc: false, value: v };
 }
 
+async function decryptEntry(entry) {
+    if (!entry.enc) return { value: entry.value, migrate: process.platform === 'win32' };
+    if (entry.enc === 'dpapi') return { value: Buffer.from(await dpapi('Unprotect', entry.value), 'base64').toString('utf8'), migrate: false };
+    const { result, shouldReEncrypt } = await safeStorage.decryptStringAsync(Buffer.from(entry.value, 'base64'));
+    return { value: result, migrate: shouldReEncrypt || process.platform === 'win32' }; // move old keys to DPAPI
+}
+
 async function loadSecrets() {
     const secrets = readSecrets();
-    for (const name of SECRET_KEYS) {
-        const entry = secrets[name];
-        if (!entry) continue;
-        try {
-            if (!entry.enc) {
-                secretCache.set(name, entry.value);
-                continue;
+    await Promise.all(
+        SECRET_KEYS.map(async name => {
+            const entry = secrets[name];
+            if (!entry) return;
+            try {
+                const { value, migrate } = await decryptEntry(entry);
+                if (!value) return;
+                secretCache.set(name, value);
+                if (migrate) await setSecret(name, value);
+            } catch {
+                /* unreadable (different user/machine, or lost key): treat as unset */
             }
-            const { result, shouldReEncrypt } = await safeStorage.decryptStringAsync(Buffer.from(entry.value, 'base64'));
-            secretCache.set(name, result);
-            if (shouldReEncrypt) await setSecret(name, result);
-        } catch {
-            /* unreadable (different user/machine): treat as unset */
-        }
-    }
+        })
+    );
 }
 
 function getSecret(name) {

@@ -41,7 +41,7 @@
     async function ensureDisplay() {
         if (displayStream && displayStream.getVideoTracks().some(t => t.readyState === 'live')) return displayStream;
         displayStream = await navigator.mediaDevices.getDisplayMedia({
-            video: { frameRate: 1, width: { ideal: 1920 }, height: { ideal: 1080 } },
+            video: { frameRate: 5, width: { ideal: 1920 }, height: { ideal: 1080 } }, // latest frame is at most 0.2 s old
             audio: true,
         });
         return displayStream;
@@ -136,8 +136,8 @@
             await video.play();
         }
         if (video.readyState < 2) await new Promise(r => (video.onloadeddata = r));
-        // A fresh frame is only guaranteed after the next paint at 1 fps capture.
-        await new Promise(r => (video.requestVideoFrameCallback ? video.requestVideoFrameCallback(() => r()) : setTimeout(r, 300)));
+        // The capture stream keeps the latest frame ready; only a brand-new video element must wait for its first one.
+        if (!video.videoWidth) await new Promise(r => (video.requestVideoFrameCallback ? video.requestVideoFrameCallback(() => r()) : setTimeout(r, 300)));
 
         const [maxW, q] = QUALITY[quality] || QUALITY.medium;
         const scale = Math.min(1, maxW / video.videoWidth);
