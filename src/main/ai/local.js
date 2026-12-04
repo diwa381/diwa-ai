@@ -6,9 +6,12 @@ const path = require('node:path');
 
 const OLLAMA = process.env.DIWA_OLLAMA_URL || 'http://127.0.0.1:11434';
 const WHISPER_PORT = 8178;
+const LOCAL_CTX = 8192; // context window for the local model (fits a 4 GB GPU with a 4B model)
 
 // Small models that fit a 4 GB GPU well, best first. Anything else installed is used as a last resort.
-const PREFER = [/qwen3\.5.*:4b/i, /qwen3.*:4b/i, /gemma3.*:4b/i, /llama3\.2.*:3b/i, /phi4-mini/i, /qwen3.*:1\.7b/i];
+// "Instruct" models answer directly. Plain qwen3 tags may be thinking-only builds that reason for
+// ~10 s before every answer, so they come last.
+const PREFER = [/qwen3.*instruct/i, /gemma3.*:4b/i, /llama3\.2.*:3b/i, /phi4-mini/i, /qwen3\.5.*:4b/i, /qwen3.*:4b/i, /qwen3.*:1\.7b/i];
 const NOT_CHAT = /embed|bge|nomic|minilm|whisper|vision|-vl\b|llava/i;
 
 async function ollamaModels() {
@@ -37,7 +40,8 @@ async function warmUp(model) {
         await fetch(`${OLLAMA}/api/generate`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ model, prompt: '', keep_alive: '30m' }),
+            // Same num_ctx as streamChat, or Ollama reloads the model on the first real question.
+            body: JSON.stringify({ model, prompt: '', keep_alive: '30m', options: { num_ctx: LOCAL_CTX } }),
         });
     } catch {
         /* best effort */
@@ -46,16 +50,19 @@ async function warmUp(model) {
 
 /** Streams an Ollama chat; calls onText(fullTextSoFar); returns the final text. */
 async function streamChat(model, messages, onText, { maxTokens = 700 } = {}) {
+    let msgs = messages.map(m => ({ role: m.role, content: typeof m.content === 'string' ? m.content : m.content.map(p => p.text || '').join('\n') }));
+    // Qwen3 ignores Ollama's think:false on some builds and reasons in plain text; its own switch is "/no_think".
+    if (/qwen3/i.test(model) && !/instruct/i.test(model)) msgs =msgs.map((m, i) => (i === msgs.length - 1 && m.role === 'user' ? { ...m, content: `${m.content} /no_think` } : m));
     const res = await fetch(`${OLLAMA}/api/chat`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
             model,
-            messages: messages.map(m => ({ role: m.role, content: typeof m.content === 'string' ? m.content : m.content.map(p => p.text || '').join('\n') })),
+            messages: msgs,
             stream: true,
             think: false, // no hidden reasoning: first words arrive fast
             keep_alive: '30m',
-            options: { temperature: 0.5, num_predict: maxTokens, num_ctx: 8192 },
+            options: { temperature: 0.5, num_predict: maxTokens, num_ctx: LOCAL_CTX },
         }),
     });
     if (!res.ok) throw new Error(`Local model error ${res.status}: ${(await res.text()).slice(0, 200)}`);
@@ -63,6 +70,9 @@ async function streamChat(model, messages, onText, { maxTokens = 700 } = {}) {
     const decoder = new TextDecoder();
     let buf = '';
     let full = '';
+    // Thinking-only models may stream their reasoning as plain text ending in a lone "</think>".
+    // Hold output for those until the answer starts, so reasoning is never shown.
+    const thinkingOnly = /qwen3/i.test(model) && !/instruct/i.test(model);
     for (;;) {
         const { done, value } = await reader.read();
         if (done) break;
@@ -78,7 +88,8 @@ async function streamChat(model, messages, onText, { maxTokens = 700 } = {}) {
                 const token = msg.message?.content || '';
                 if (token) {
                     full += token;
-                    const shown = full.replace(/<think>[\s\S]*?(<\/think>|$)/gi, '').trim();
+                    if (thinkingOnly && !full.includes('</think>')) continue;
+                    const shown = cleanAnswer(full);
                     if (shown) onText(shown);
                 }
             } catch (err) {
@@ -86,7 +97,14 @@ async function streamChat(model, messages, onText, { maxTokens = 700 } = {}) {
             }
         }
     }
-    return full.replace(/<think>[\s\S]*?(<\/think>|$)/gi, '').trim();
+    return cleanAnswer(full);
+}
+
+function cleanAnswer(text) {
+    let t = text.replace(/<think>[\s\S]*?(<\/think>|$)/gi, '');
+    const close = t.lastIndexOf('</think>'); // reasoning without an opening tag
+    if (close >= 0) t = t.slice(close + '</think>'.length);
+    return t.trim();
 }
 
 // ---------------------------------------------------------------- local speech-to-text (whisper.cpp)
