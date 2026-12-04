@@ -1,0 +1,33 @@
+{
+  "name": "diwa-ai",
+  "productName": "Diwa.ai",
+  "version": "0.1.0",
+  "description": "Diwa.ai: a personal real-time AI copilot overlay that listens, sees your screen, and answers live.",
+  "main": "src/main/main.js",
+  "private": true,
+  "scripts": {
+    "start": "electron .",
+    "dev": "electron . --dev",
+    "check": "node scripts/check.js",
+    "dist": "electron-builder --win"
+  },
+  "author": "Diwa.ai",
+  "license": "UNLICENSED",
+  "build": {
+    "appId": "ai.diwa.app",
+    "productName": "Diwa.ai",
+    "files": [
+      "src/**/*",
+      "package.json"
+    ],
+    "win": {
+      "target": "nsis"
+    }
+  },
+  "dependencies": {
+    "@google/genai": "^3.7.0"
+  },
+  "devDependencies": {
+    "electron": "^45.6.1"
+  }
+}

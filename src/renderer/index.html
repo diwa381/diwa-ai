@@ -1,0 +1,200 @@
+<!doctype html>
+<html lang="en">
+    <head>
+        <meta charset="UTF-8" />
+        <meta
+            http-equiv="Content-Security-Policy"
+            content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; media-src 'self' blob: mediastream:; connect-src 'self'"
+        />
+        <title>Diwa.ai</title>
+        <link rel="stylesheet" href="styles.css" />
+    </head>
+    <body>
+        <div id="shell" class="shell">
+            <header class="bar">
+                <div class="brand">
+                    <span class="logo" aria-hidden="true">◆</span>
+                    <span class="name">Diwa<span class="dot">.ai</span></span>
+                    <span id="status" class="status idle" title="Status"><i></i><b id="statusText">Ready</b></span>
+                </div>
+                <nav class="nav">
+                    <button data-view="home" class="navbtn active" title="Home">Home</button>
+                    <button data-view="live" class="navbtn" title="Live answers">Live</button>
+                    <button data-view="history" class="navbtn" title="History">History</button>
+                    <button data-view="settings" class="navbtn" title="Settings">Settings</button>
+                    <button id="hideBtn" class="icon" title="Hide (Ctrl+\)">–</button>
+                    <button id="quitBtn" class="icon danger" title="Quit">×</button>
+                </nav>
+            </header>
+
+            <main>
+                <!-- HOME -->
+                <section id="view-home" class="view active">
+                    <div class="hero">
+                        <h1>Your live copilot.</h1>
+                        <p class="muted">Diwa listens to the conversation, reads your screen when you ask, and answers in real time.</p>
+                    </div>
+                    <div id="keyWarning" class="callout hidden">
+                        <span id="keyWarningText">Add your API key</span> in <a href="#" data-goto="settings">Settings</a> to get started.
+                    </div>
+                    <div class="grid2">
+                        <label
+                            >Engine
+                            <select id="engine">
+                                <option value="groq">Groq: free &amp; fastest (recommended)</option>
+                                <option value="gemini">Gemini Live</option>
+                            </select>
+                        </label>
+                        <label>Mode<select id="profile"></select></label>
+                        <label
+                            >Language
+                            <select id="language">
+                                <option value="en-US">English (US)</option>
+                                <option value="en-IN">English (India)</option>
+                                <option value="en-GB">English (UK)</option>
+                                <option value="hi-IN">Hindi</option>
+                                <option value="es-US">Spanish</option>
+                                <option value="fr-FR">French</option>
+                                <option value="de-DE">German</option>
+                                <option value="pt-BR">Portuguese (BR)</option>
+                                <option value="ja-JP">Japanese</option>
+                                <option value="ko-KR">Korean</option>
+                                <option value="cmn-CN">Mandarin</option>
+                            </select>
+                        </label>
+                        <label
+                            >Listen to
+                            <select id="audioMode">
+                                <option value="system">System audio (other people)</option>
+                                <option value="mic">Microphone (me)</option>
+                                <option value="both">Both</option>
+                            </select>
+                        </label>
+                        <label
+                            >Screenshot quality
+                            <select id="imageQuality">
+                                <option value="low">Low (fast)</option>
+                                <option value="medium">Medium</option>
+                                <option value="high">High (sharp text)</option>
+                            </select>
+                        </label>
+                    </div>
+                    <label class="block"
+                        >Context about you
+                        <textarea
+                            id="customContext"
+                            rows="5"
+                            placeholder="Paste your resume, the job description, meeting agenda, product notes… Diwa tailors every answer to this."
+                        ></textarea>
+                    </label>
+                    <div class="row">
+                        <button id="startBtn" class="primary">Start session <kbd>Ctrl+Enter</kbd></button>
+                        <button id="screenOnlyBtn" class="ghost">Just analyze my screen</button>
+                    </div>
+                </section>
+
+                <!-- LIVE -->
+                <section id="view-live" class="view">
+                    <div class="heard"><span id="heardTag" class="tag">Heard</span><span id="transcript" class="muted">Waiting for speech…</span></div>
+                    <article id="answer" class="answer"><p class="muted">Answers appear here. Press <kbd>Ctrl+Enter</kbd> to analyze your screen.</p></article>
+                    <div class="answer-nav">
+                        <button id="prevBtn" class="icon" title="Previous (Ctrl+[)">‹</button>
+                        <span id="answerIndex" class="muted">0 / 0</span>
+                        <button id="nextBtn" class="icon" title="Next (Ctrl+])">›</button>
+                        <span id="answerSource" class="tag subtle"></span>
+                        <span class="spacer"></span>
+                        <button id="answerNowBtn" class="ghost small" title="Ctrl+Shift+Enter">Answer now</button>
+                        <button id="copyBtn" class="ghost small">Copy</button>
+                        <button id="screenBtn" class="ghost small">Analyze screen</button>
+                        <button id="stopBtn" class="ghost small danger">End</button>
+                    </div>
+                    <form id="askForm" class="ask">
+                        <input id="askInput" autocomplete="off" placeholder="Type a question or follow-up and press Enter…" />
+                    </form>
+                </section>
+
+                <!-- HISTORY -->
+                <section id="view-history" class="view">
+                    <div class="row between">
+                        <h2>History</h2>
+                        <button id="clearHistoryBtn" class="ghost small danger">Clear all</button>
+                    </div>
+                    <div id="historyList" class="list"></div>
+                    <div id="historyDetail" class="detail hidden"></div>
+                </section>
+
+                <!-- SETTINGS -->
+                <section id="view-settings" class="view">
+                    <h2>API keys</h2>
+                    <p class="muted small">Stored on this PC only, encrypted with Windows' data protection.</p>
+                    <div class="grid2">
+                        <label
+                            >Gemini API key <span id="geminiKeyState" class="tag subtle"></span>
+                            <input id="geminiKey" type="password" placeholder="AIza…" autocomplete="off" />
+                        </label>
+                        <label
+                            >Groq API key (free) <span id="groqKeyState" class="tag subtle"></span>
+                            <input id="groqKey" type="password" placeholder="gsk_…" autocomplete="off" />
+                        </label>
+                    </div>
+                    <div class="row">
+                        <button id="saveKeysBtn" class="primary small">Save keys</button>
+                        <a href="#" data-link="https://aistudio.google.com/apikey" class="small">Get a Gemini key</a>
+                        <a href="#" data-link="https://console.groq.com/keys" class="small">Get a free Groq key</a>
+                    </div>
+
+                    <h2>Models</h2>
+                    <p class="muted small">
+                        Leave on <b>auto</b> and Diwa picks the newest model your key can use. Google retires older models, and auto keeps up.
+                    </p>
+                    <div class="row">
+                        <button id="detectModelsBtn" class="ghost small">Detect models</button>
+                        <span id="modelsInfo" class="muted small"></span>
+                    </div>
+                    <datalist id="liveModelList"><option value="auto"></option></datalist>
+                    <datalist id="textModelList"><option value="auto"></option></datalist>
+                    <div class="grid2">
+                        <label>Live (listening) model<input id="liveModel" list="liveModelList" placeholder="auto" /></label>
+                        <label>Screen / chat model<input id="visionModel" list="textModelList" placeholder="auto" /></label>
+                        <label>Groq answer model<input id="groqModel" placeholder="auto" /></label>
+                        <div class="checks">
+                            <label class="check"><input type="checkbox" id="useGroqForAnswers" /> Gemini engine: answer with Groq (faster)</label>
+                            <label class="check"><input type="checkbox" id="googleSearch" /> Allow Google Search grounding</label>
+                        </div>
+                    </div>
+
+                    <h2>Local backup (unlimited)</h2>
+                    <p class="muted small">When Groq's free limit is hit, Diwa answers with a model running on this PC through Ollama. It's free, offline and private.</p>
+                    <div class="grid2">
+                        <div class="checks">
+                            <label class="check"><input type="checkbox" id="localBackup" /> Use local backup when Groq is limited</label>
+                        </div>
+                        <label>Local model<input id="localModel" placeholder="auto" /></label>
+                    </div>
+                    <div class="row">
+                        <button id="localCheckBtn" class="ghost small">Check local backup</button>
+                        <span id="localInfo" class="muted small"></span>
+                    </div>
+
+                    <h2>Window</h2>
+                    <div class="grid2">
+                        <label>Background opacity <input id="opacity" type="range" min="0.3" max="1" step="0.05" /></label>
+                        <label>Text size <input id="fontSize" type="range" min="12" max="22" step="1" /></label>
+                        <label class="check"
+                            ><input type="checkbox" id="contentProtection" /> Exclude Diwa from screenshots &amp; screen recordings</label
+                        >
+                    </div>
+
+                    <h2>Shortcuts</h2>
+                    <table id="shortcuts" class="shortcuts"></table>
+                    <p id="settingsSaved" class="muted small"></p>
+                </section>
+            </main>
+            <div id="toast" class="toast hidden"></div>
+        </div>
+
+        <script src="markdown.js"></script>
+        <script src="capture.js"></script>
+        <script src="app.js"></script>
+    </body>
+</html>
