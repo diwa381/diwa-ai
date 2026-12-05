@@ -161,7 +161,9 @@ const assert = (cond, msg) => {
     assert(/fintech startup/.test(chats[0].messages[0].content), 'earlier statement passed as context');
     assert(chats[0].messages.at(-1).content === 'I worked at a fintech startup for three years. How would you design a rate limiter?', 'pending lines merged into the question');
     const ans = events.filter(x => x.type === 'answer' && x.done).pop();
-    assert(ans && ans.text === '**Token bucket.**', 'streamed Groq answer: ' + JSON.stringify(ans));
+    assert(ans && ans.text === 'Token bucket.', 'spoken answer has no Markdown: ' + JSON.stringify(ans));
+    assert(/real person talking/.test(chats[0].messages[0].content) && !chats[0].messages[0].content.includes("Use Markdown"), 'heard question uses the spoken style');
+    assert(chats[0].temperature === 0.8, 'spoken temperature');
     assert(events.some(x => x.type === 'speech' && x.active) && events.some(x => x.type === 'speech' && !x.active), 'speech indicator events');
     // YOUR OWN SPEECH (mic) never triggers or replaces an answer, even question-like words or pauses.
     chats.length = 0;

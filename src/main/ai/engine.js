@@ -5,7 +5,8 @@
 // - Screen analysis + typed questions: Gemini HTTP streaming with the vision model.
 const { GoogleGenAI, Modality } = require('@google/genai');
 const store = require('../store');
-const { buildSystemPrompt, SCREEN_PROMPT } = require('./prompts');
+const { buildSystemPrompt, toSpoken, SCREEN_PROMPT } = require('./prompts');
+const SPOKEN_TEMPERATURE = 0.8; // a little more variety, so answers don't sound templated
 const { listModels, pickBest, isModelUnavailable, isModelBusy, retryAfterMs } = require('./models');
 const groq = require('./groq');
 const local = require('./local');
@@ -122,7 +123,8 @@ class DiwaEngine {
             language: language || s.language,
             customContext: customContext ?? s.customContext,
         };
-        this.systemPrompt = buildSystemPrompt(this.opts.profile, this.opts.customContext, { googleSearch: s.googleSearch });
+        this.systemPrompt = buildSystemPrompt(this.opts.profile, this.opts.customContext, { googleSearch: s.googleSearch, style: 'spoken' });
+        this.writtenPrompt = buildSystemPrompt(this.opts.profile, this.opts.customContext, { googleSearch: s.googleSearch, style: 'written' });
         this.record = { id: newId(), startedAt: Date.now(), profile: this.opts.profile, turns: [] };
         this.groqHistory = [];
         this.reconnects = 0;
@@ -288,7 +290,7 @@ class DiwaEngine {
                 this._maybeAskGroq(); // model started replying => the speaker's turn ended
             } else {
                 this.turn.answer += said;
-                this.emit({ type: 'answer', id: this.turn.id, text: this.turn.answer, done: false, source: 'live' });
+                this.emit({ type: 'answer', id: this.turn.id, text: toSpoken(this.turn.answer), done: false, source: 'live' });
             }
         }
 
@@ -304,7 +306,7 @@ class DiwaEngine {
     _finalizeTurn(source) {
         const t = this.turn;
         if (!t.groqStarted && t.answer.trim()) {
-            this.emit({ type: 'answer', id: t.id, text: t.answer.trim(), done: true, source });
+            this.emit({ type: 'answer', id: t.id, text: toSpoken(t.answer), done: true, source });
             this._saveTurn(t.question, t.answer, source);
         }
         this._resetTurn();
@@ -392,7 +394,7 @@ class DiwaEngine {
                 model,
                 contents: [{ role: 'user', parts }],
                 config: {
-                    systemInstruction: this.systemPrompt || buildSystemPrompt(s.profile, s.customContext),
+                    systemInstruction: this.writtenPrompt || buildSystemPrompt(s.profile, s.customContext, { style: 'written' }),
                     tools: s.googleSearch ? [{ googleSearch: {} }] : undefined,
                 },
             });
@@ -539,7 +541,14 @@ class DiwaEngine {
         this._localNotice(`Groq's free limit is reached, so Diwa is answering on this PC with ${model} until it resets.`);
         let full;
         try {
-            full = await local.streamChat(model, messages, text => this.emit({ type: 'answer', id, text, done: false, source: 'local' }), { maxTokens });
+            const spoken = source === 'groq';
+            const shape = text => (spoken ? toSpoken(text) : text);
+            full = shape(
+                await local.streamChat(model, messages, text => this.emit({ type: 'answer', id, text: shape(text), done: false, source: 'local' }), {
+                    maxTokens,
+                    temperature: spoken ? SPOKEN_TEMPERATURE : 0.5,
+                })
+            );
         } catch (err) {
             this.emit({ type: 'answer', id, text: `**Error:** ${err.message}`, done: true, source: 'local' });
             throw err;
@@ -671,7 +680,11 @@ class DiwaEngine {
         if (!model && !localModel) throw new Error(imageB64 ? 'No Groq vision model is available.' : 'No Groq chat model is available.');
 
         // Fit memory into the token budget: newest heard lines and Q&A pairs win, oldest are dropped.
-        const base = this.systemPrompt || buildSystemPrompt(s.profile, s.customContext);
+        // Heard questions get the spoken (human) style; screen and typed questions keep structure.
+        const spoken = source === 'groq';
+        const base = spoken
+            ? this.systemPrompt || buildSystemPrompt(s.profile, s.customContext, { style: 'spoken' })
+            : this.writtenPrompt || buildSystemPrompt(s.profile, s.customContext, { style: 'written' });
         let budget = PROMPT_TOKEN_BUDGET - approxTokens(base) - approxTokens(question);
         const history = [];
         if (!imageB64) {
@@ -704,7 +717,13 @@ class DiwaEngine {
         if (!model) return await this._answerLocal(localModel, question, id, source, messages, maxTokens); // all Groq models limited
 
         try {
-            const full = await groq.streamChat(key, model, messages, text => this.emit({ type: 'answer', id, text, done: false, source }), { maxTokens });
+            const shape = text => (spoken ? toSpoken(text) : text);
+            const full = shape(
+                await groq.streamChat(key, model, messages, text => this.emit({ type: 'answer', id, text: shape(text), done: false, source }), {
+                    maxTokens,
+                    temperature: spoken ? SPOKEN_TEMPERATURE : 0.5,
+                })
+            );
             this.emit({ type: 'answer', id, text: full || '…', done: true, source });
             if (full) {
                 if (!imageB64) this.groqHistory = [...this.groqHistory, { role: 'user', content: question }, { role: 'assistant', content: full }].slice(-MEMORY_QA_PAIRS * 2);

@@ -25,6 +25,13 @@ require('../src/renderer/markdown.js');
 const html = window.DiwaMarkdown.render('**hi** <script>x</script>\n- a\n- b\n```js\nconst x = 1 < 2;\n```');
 if (html.includes('<script>')) throw new Error('markdown does not escape HTML');
 if (!html.includes('<strong>hi</strong>') || !html.includes('<ul>') || !html.includes('<pre>')) throw new Error('markdown render broken');
+const { toSpoken } = require('../src/main/ai/prompts');
+const chatty = ['Great question! **I would use a token bucket.**', '', '- It handles bursts', '- It is simple', '', '### Summary', '1. Fast'].join(String.fromCharCode(10));
+if (toSpoken(chatty) !== 'I would use a token bucket. It handles bursts It is simple Summary Fast') throw new Error('toSpoken: ' + toSpoken(chatty));
+const spokenP = buildSystemPrompt('interview', '', { style: 'spoken' });
+const writtenP = buildSystemPrompt('interview', '', { style: 'written' });
+if (!/No Markdown/.test(spokenP) || spokenP.includes('**Bold**')) throw new Error('spoken prompt must forbid Markdown');
+if (!/Use Markdown/.test(writtenP)) throw new Error('written prompt keeps Markdown for screen/typed');
 console.log('unit checks ok');
 
 // model selection

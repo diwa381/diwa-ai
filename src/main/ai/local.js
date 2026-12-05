@@ -49,7 +49,7 @@ async function warmUp(model) {
 }
 
 /** Streams an Ollama chat; calls onText(fullTextSoFar); returns the final text. */
-async function streamChat(model, messages, onText, { maxTokens = 700 } = {}) {
+async function streamChat(model, messages, onText, { maxTokens = 700, temperature = 0.5 } = {}) {
     let msgs = messages.map(m => ({ role: m.role, content: typeof m.content === 'string' ? m.content : m.content.map(p => p.text || '').join('\n') }));
     // Qwen3 ignores Ollama's think:false on some builds and reasons in plain text; its own switch is "/no_think".
     if (/qwen3/i.test(model) && !/instruct/i.test(model)) msgs =msgs.map((m, i) => (i === msgs.length - 1 && m.role === 'user' ? { ...m, content: `${m.content} /no_think` } : m));
@@ -62,7 +62,7 @@ async function streamChat(model, messages, onText, { maxTokens = 700 } = {}) {
             stream: true,
             think: false, // no hidden reasoning: first words arrive fast
             keep_alive: '30m',
-            options: { temperature: 0.5, num_predict: maxTokens, num_ctx: LOCAL_CTX },
+            options: { temperature, num_predict: maxTokens, num_ctx: LOCAL_CTX },
         }),
     });
     if (!res.ok) throw new Error(`Local model error ${res.status}: ${(await res.text()).slice(0, 200)}`);

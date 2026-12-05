@@ -71,11 +71,11 @@ function reasoningOptions(model) {
 const stripThink = t => t.replace(/<think>[\s\S]*?(<\/think>|$)/gi, '').trim();
 
 /** Streams a chat completion; calls onText(fullTextSoFar). Returns the final text. */
-async function streamChat(key, model, messages, onText, { maxTokens = 700 } = {}) {
+async function streamChat(key, model, messages, onText, { maxTokens = 700, temperature = 0.5 } = {}) {
     const res = await request(key, '/chat/completions', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ model, messages, stream: true, temperature: 0.5, max_completion_tokens: maxTokens, ...reasoningOptions(model) }),
+        body: JSON.stringify({ model, messages, stream: true, temperature, max_completion_tokens: maxTokens, ...reasoningOptions(model) }),
     });
     const reader = res.body.getReader();
     const decoder = new TextDecoder();
