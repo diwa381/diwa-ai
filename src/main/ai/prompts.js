@@ -76,6 +76,7 @@ function toSpoken(text) {
         .replace(/^\s*(?:[-*•]|\d+[.)])\s+/gm, '')
         .replace(/^(?:great|good) question[!.,]?\s*/i, '')
         .replace(/^(?:certainly|absolutely|sure thing)[!,.]\s*/i, '')
+        .replace(/\s*[—–]\s*/g, ', ') // long dashes read like writing, not speech
         .replace(/\n{2,}/g, '\n')
         .replace(/\s*\n\s*/g, ' ')
         .trim();

@@ -32,6 +32,8 @@ const spokenP = buildSystemPrompt('interview', '', { style: 'spoken' });
 const writtenP = buildSystemPrompt('interview', '', { style: 'written' });
 if (!/No Markdown/.test(spokenP) || spokenP.includes('**Bold**')) throw new Error('spoken prompt must forbid Markdown');
 if (!/Use Markdown/.test(writtenP)) throw new Error('written prompt keeps Markdown for screen/typed');
+const dashy = 'It was risky—so I tested it first – and it worked.';
+if (toSpoken(dashy) !== 'It was risky, so I tested it first, and it worked.') throw new Error('dash cleanup: ' + toSpoken(dashy));
 console.log('unit checks ok');
 
 // model selection
