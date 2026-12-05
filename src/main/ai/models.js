@@ -38,8 +38,13 @@ function score(name, kind) {
     return s;
 }
 
-function pickBest(names, kind, exclude = []) {
+/** preferLite: screen reading wants speed, and Flash-Lite answers in ~3 s while Flash can take far longer. */
+function pickBest(names, kind, exclude = [], { preferLite = false } = {}) {
     let pool = names.filter(n => !exclude.includes(n));
+    if (preferLite) {
+        const lite = pool.filter(n => /flash-lite/.test(n));
+        if (lite.length) pool = lite;
+    }
     // Flash / Flash-Lite are the families with free-tier quota; newer "pro" or other tiers are often
     // paid-only (free limit 0). Only consider other families if no Flash model is left.
     const flash = pool.filter(n => /flash/.test(n));
@@ -68,4 +73,14 @@ function isModelBusy(err) {
     return /\b(503|429|1013)\b|UNAVAILABLE|RESOURCE_EXHAUSTED|overloaded|high demand|try again later|rate.?limit|too many requests/i.test(msg);
 }
 
-module.exports = { listModels, pickBest, isModelUnavailable, isModelBusy, retryAfterMs };
+// Newer Gemini Flash models "think" before answering by default, which made screen answers take
+// 40-60 s. Ask for the minimum: thinkingLevel on Gemini 3+, a zero budget on 2.x.
+// step: 0 = fastest setting, 1 = next one if the model rejects it, 2 = none. Never full default thinking first.
+function fastThinking(model, step = 0) {
+    const v = Number((String(model).match(/gemini-(\d+(?:\.\d+)?)/) || [])[1] || 0);
+    if (!v) return undefined;
+    if (v >= 3) return [{ thinkingLevel: 'MINIMAL' }, { thinkingLevel: 'LOW' }][step];
+    return step === 0 ? { thinkingBudget: 0 } : undefined;
+}
+
+module.exports = { fastThinking, listModels, pickBest, isModelUnavailable, isModelBusy, retryAfterMs };

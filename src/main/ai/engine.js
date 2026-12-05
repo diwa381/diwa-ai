@@ -7,7 +7,9 @@ const { GoogleGenAI, Modality } = require('@google/genai');
 const store = require('../store');
 const { buildSystemPrompt, toSpoken, SCREEN_PROMPT } = require('./prompts');
 const SPOKEN_TEMPERATURE = 0.8; // a little more variety, so answers don't sound templated
-const { listModels, pickBest, isModelUnavailable, isModelBusy, retryAfterMs } = require('./models');
+const { listModels, pickBest, isModelUnavailable, isModelBusy, retryAfterMs, fastThinking } = require('./models');
+// If a model hasn't produced its first words by now, drop it and try the next one.
+const FIRST_WORDS_TIMEOUT_MS = 10000;
 const groq = require('./groq');
 const local = require('./local');
 const path = require('node:path');
@@ -388,26 +390,47 @@ class DiwaEngine {
         this.emit({ type: 'answer', id, text: '', done: false, source, pending: true });
         let full = '';
         let model = null;
+        const abort = new AbortController();
+        let slow = null;
         try {
-            model = await this._model('text');
-            const stream = await ai.models.generateContentStream({
-                model,
-                contents: [{ role: 'user', parts }],
-                config: {
-                    systemInstruction: this.writtenPrompt || buildSystemPrompt(s.profile, s.customContext, { style: 'written' }),
-                    tools: s.googleSearch ? [{ googleSearch: {} }] : undefined,
-                },
-            });
+            model = await this._model('text', { fast: source === 'screen' });
+            slow = setTimeout(() => abort.abort(new Error(`${model} was too slow to start answering (timeout)`)), FIRST_WORDS_TIMEOUT_MS);
+            const config = {
+                systemInstruction: this.writtenPrompt || buildSystemPrompt(s.profile, s.customContext, { style: 'written' }),
+                tools: s.googleSearch ? [{ googleSearch: {} }] : undefined,
+                abortSignal: abort.signal,
+            };
+            const thinking = fastThinking(model, this.thinkingStep?.get(model) || 0);
+            if (thinking) config.thinkingConfig = thinking;
+            const stream = await ai.models.generateContentStream({ model, contents: [{ role: 'user', parts }], config });
             for await (const chunk of stream) {
                 if (chunk.text) {
+                    clearTimeout(slow);
                     full += chunk.text;
                     this.emit({ type: 'answer', id, text: full, done: false, source });
                 }
             }
+            clearTimeout(slow);
             this.emit({ type: 'answer', id, text: full, done: true, source });
             if (full.trim()) this._saveTurn(questionLabel, full, source);
             return { ok: true };
         } catch (err) {
+            clearTimeout(slow);
+            // A model that rejects the thinking setting: retry it once without.
+            // A model that rejects this thinking level: step down to the next one (minimal, low, none).
+            if (model && !full && /thinking/i.test(String(err?.message)) && (this.thinkingStep?.get(model) || 0) < 2 && attempt < MAX_MODEL_ATTEMPTS) {
+                (this.thinkingStep ||= new Map()).set(model, (this.thinkingStep.get(model) || 0) + 1);
+                return await this._askGemini(parts, questionLabel, source, id, attempt + 1);
+            }
+            // Too slow to start: park it like a busy model and move on to the next one.
+            if (model && !full && abort.signal.aborted && attempt < MAX_MODEL_ATTEMPTS) {
+                this.busyUntil.set(model, Date.now() + BUSY_COOLDOWN_MS);
+                const next = await this._model('text', { fast: source === 'screen' }).catch(() => null);
+                if (next && next !== model) {
+                    this.emit({ type: 'notice', message: `${model} was slow to respond, so Diwa switched to ${next}.` });
+                    return await this._askGemini(parts, questionLabel, source, id, attempt + 1);
+                }
+            }
             if (model && !full && (await this._recover('text', model, err, attempt))) {
                 return await this._askGemini(parts, questionLabel, source, id, attempt + 1); // await: keep `finally` until the retry settles
             }
@@ -422,7 +445,7 @@ class DiwaEngine {
 
     // ---------------------------------------------------------------- model selection
     /** Resolve the model for 'live' (real-time audio) or 'text' (screen/chat) answers. */
-    async _model(kind) {
+    async _model(kind, { fast = false } = {}) {
         const key = kind === 'live' ? 'liveModel' : 'visionModel';
         const chosen = String(this._settings()[key] || 'auto').trim();
         const skip = this._skipped();
@@ -430,7 +453,7 @@ class DiwaEngine {
         const models = await listModels(this._geminiKey());
         const pool = kind === 'live' ? models.live : models.text;
         // Prefer a model that isn't busy; if every model is busy, fall back to the best non-retired one.
-        const best = pickBest(pool, kind, skip) || (chosen !== 'auto' && !this.unavailable.has(chosen) ? chosen : pickBest(pool, kind, [...this.unavailable]));
+        const best = pickBest(pool, kind, skip, { preferLite: fast }) || (chosen !== 'auto' && !this.unavailable.has(chosen) ? chosen : pickBest(pool, kind, [...this.unavailable]));
         if (!best) {
             throw new Error(`No ${kind === 'live' ? 'Live (real-time audio)' : 'text/vision'} Gemini model is available for this API key.`);
         }
